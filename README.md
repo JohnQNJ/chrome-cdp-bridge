@@ -141,7 +141,11 @@ node install-extension.js --url=https://www.bilibili.com
 node install-extension.js --profile=./automation-profile --wait=30
 ```
 
-> **重要说明**
+> **重要说明（2026 实测，Chrome 158）**
+> - Google 官方 Chrome 自 **137** 起移除了 `--load-extension`，该参数会被静默忽略，
+>   日志只有一行 `--load-extension is not allowed in Google Chrome, ignoring`。
+>   因此 `install-extension.js` **只在 Chromium / Chrome for Testing 上有效**，
+>   在官方 Chrome 上请改用手动「加载已解压」或企业策略安装。
 > - 这是「启动时加载」，不是把扩展永久装进你日常 Chrome 的默认配置。
 >   Chrome 出于安全考虑，不允许第三方程序静默安装扩展到默认配置。
 > - 独立配置目录是全新的浏览器环境，**首次需要重新登录网站**。

@@ -21,6 +21,14 @@
  * 说明：
  *   - 独立配置目录是全新的 Chrome 环境，首次需要重新登录网站。
  *   - 每次运行本脚本都会带上 --load-extension，因此扩展始终可用。
+ *
+ * ⚠️ 重要（2026 年实测，Chrome 158）：
+ *   Google 官方（branded）Chrome 从 137 起移除了 --load-extension，
+ *   传入后会被忽略，仅在日志里打印：
+ *     "--load-extension is not allowed in Google Chrome, ignoring"
+ *   因此本脚本只在 Chromium / Chrome for Testing 上真正生效。
+ *   在官方 Chrome 上请改用 chrome://extensions 手动「加载已解压的扩展程序」，
+ *   或使用企业策略 ExtensionSettings 强制安装。
  * ---------------------------------------------------------------------------
  */
 
