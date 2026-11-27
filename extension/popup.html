@@ -1,0 +1,77 @@
+<!doctype html>
+<!--
+  OC CDP Bridge · 工具栏弹窗
+  --------------------------------------------------------------------------
+  显示与本地桥接服务的连接状态、已处理命令数、最近命令、连接时长。
+  数据全部来自 background.js（通过 chrome.runtime.sendMessage 获取），
+  弹窗自身不做网络请求。
+-->
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+
+  <!-- 样式：轻量卡片风格，自动适配浅色/深色主题 -->
+  <style>
+    :root { color-scheme: light dark; }
+
+    body {
+      margin: 0;
+      font: 13px/1.5 -apple-system, "Segoe UI", system-ui, sans-serif;
+      width: 280px;              /* 弹窗固定宽度 */
+      background: #fff;
+      color: #111;
+    }
+
+    .wrap { padding: 14px 16px; }
+
+    /* 顶部状态行：圆点 + 文字 */
+    .row { display: flex; align-items: center; gap: 8px; margin-bottom: 10px; }
+
+    /* 状态圆点：默认灰色，.on 时变绿并带光晕 */
+    .dot { width: 10px; height: 10px; border-radius: 50%; background: #9ca3af; flex: none; }
+    .dot.on { background: #22c55e; box-shadow: 0 0 0 3px rgba(34,197,94,.18); }
+
+    .title { font-weight: 600; font-size: 14px; }
+
+    /* 键值行：左侧灰色标签，右侧数值 */
+    .kv { display: flex; justify-content: space-between; gap: 12px; padding: 4px 0; border-bottom: 1px dashed #e5e7eb; }
+    .kv:last-of-type { border-bottom: none; }
+    .k { color: #6b7280; }
+    .v { font-variant-numeric: tabular-nums; text-align: right; word-break: break-all; }
+
+    /* 底部按钮 */
+    button {
+      margin-top: 12px; width: 100%; padding: 7px 10px; cursor: pointer;
+      border: 1px solid #d1d5db; border-radius: 8px; background: #f9fafb; font: inherit;
+    }
+    button:hover { background: #f3f4f6; }
+
+    /* 错误提示文字 */
+    .err { margin-top: 8px; color: #b91c1c; font-size: 12px; word-break: break-all; }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <!-- 状态行 -->
+    <div class="row">
+      <span id="dot" class="dot"></span>
+      <span id="title" class="title">读取中…</span>
+    </div>
+
+    <!-- 明细信息 -->
+    <div class="kv"><span class="k">桥接地址</span><span id="url" class="v">-</span></div>
+    <div class="kv"><span class="k">已处理命令</span><span id="cmds" class="v">0</span></div>
+    <div class="kv"><span class="k">最近命令</span><span id="last" class="v">-</span></div>
+    <div class="kv"><span class="k">连接时长</span><span id="uptime" class="v">-</span></div>
+
+    <!-- 最近错误（无错误时为空） -->
+    <div id="err" class="err"></div>
+
+    <!-- 手动重连 -->
+    <button id="reconnect">重新连接</button>
+  </div>
+
+  <!-- 弹窗逻辑：查询状态、渲染、每秒刷新 -->
+  <script src="popup.js"></script>
+</body>
+</html>

@@ -1,0 +1,13 @@
+{
+  "name": "chrome-cdp-bridge",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Local HTTP <-> WebSocket bridge that lets an agent drive Chrome through a chrome.debugger extension",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js"
+  },
+  "dependencies": {
+    "ws": "^8.18.0"
+  }
+}
