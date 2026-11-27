@@ -51,6 +51,7 @@
 ```
 chrome-bridge/
 ├── server.js                 # 本地桥接服务（HTTP + WebSocket）
+├── install-extension.js      # 一键启动 Chrome 并自动加载扩展
 ├── package.json              # 依赖：ws
 ├── start-bridge.ps1          # Windows 一键后台启动脚本
 ├── .gitignore
@@ -104,6 +105,48 @@ Windows 也可以右键运行 `start-bridge.ps1`，它会在后台常驻并写�
 curl http://127.0.0.1:8765/health
 # {"ok":true,"extensionConnected":true}
 ```
+
+---
+
+## 一键启动（自动加载扩展）
+
+不想每次手动点「加载已解压的扩展程序」，可以直接跑：
+
+```bash
+node install-extension.js
+# 或
+npm run install-ext
+```
+
+脚本会依次完成：
+
+1. 检测桥接服务，未运行时在后台拉起
+2. 用独立配置目录 `.chrome-profile` 启动 Chrome，并带上 `--load-extension=<扩展目录>`
+3. 轮询 `/health`，确认扩展已成功连接
+
+常用参数：
+
+| 参数 | 说明 |
+| --- | --- |
+| `--url=<地址>` | 启动后打开的页面，默认 `about:blank` |
+| `--profile=<目录>` | 指定配置目录，默认 `./.chrome-profile` |
+| `--chrome=<路径>` | 指定 Chrome 可执行文件 |
+| `--no-bridge` | 不自动启动桥接服务 |
+| `--wait=<秒>` | 等待扩展连接的超时，默认 20 秒 |
+
+示例：
+
+```bash
+node install-extension.js --url=https://www.bilibili.com
+node install-extension.js --profile=./automation-profile --wait=30
+```
+
+> **重要说明**
+> - 这是「启动时加载」，不是把扩展永久装进你日常 Chrome 的默认配置。
+>   Chrome 出于安全考虑，不允许第三方程序静默安装扩展到默认配置。
+> - 独立配置目录是全新的浏览器环境，**首次需要重新登录网站**。
+> - 若想装进日常 Chrome，仍需手动「加载已解压的扩展程序」一次（之后会保留），
+>   或使用企业策略 `ExtensionSettings` 强制安装（需把扩展打包成 `.crx` 并提供更新源）。
 
 ---
 

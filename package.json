@@ -5,7 +5,8 @@
   "description": "Local HTTP <-> WebSocket bridge that lets an agent drive Chrome through a chrome.debugger extension",
   "main": "server.js",
   "scripts": {
-    "start": "node server.js"
+    "start": "node server.js",
+    "install-ext": "node install-extension.js"
   },
   "dependencies": {
     "ws": "^8.18.0"
