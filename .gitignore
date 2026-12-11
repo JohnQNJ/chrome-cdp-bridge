@@ -1,6 +1,9 @@
 # 依赖目录
 node_modules/
 
+# 构建产物
+output/
+
 # 运行日志
 server.log
 server.err.log

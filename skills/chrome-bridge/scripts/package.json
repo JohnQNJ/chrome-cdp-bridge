@@ -1,0 +1,9 @@
+{
+  "name": "chrome-bridge-scripts",
+  "version": "2.0.0",
+  "private": true,
+  "type": "commonjs",
+  "dependencies": {
+    "ws": "^8.18.0"
+  }
+}

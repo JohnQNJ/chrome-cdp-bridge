@@ -1,9 +1,9 @@
 {
   "manifest_version": 3,
   "name": "OC CDP Bridge",
-  "version": "1.0.0",
-  "description": "Local CDP bridge so an agent can drive this Chrome via chrome.debugger.",
-  "permissions": ["debugger", "tabs", "scripting", "alarms"],
+  "version": "1.2.0",
+  "description": "Local CDP bridge so an agent can drive this browser via chrome.debugger.",
+  "permissions": ["debugger", "tabs", "scripting", "alarms", "storage"],
   "host_permissions": ["<all_urls>"],
   "background": { "service_worker": "background.js" },
   "action": {
