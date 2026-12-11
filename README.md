@@ -48,6 +48,9 @@ Chrome、Edge、Brave、Opera、Vivaldi 等 Chromium 浏览器都可以安装同
 2. `server.js` 按 `browser` 找到目标浏览器的连接，分配自增 `id`，通过 WebSocket 转发，并挂起 Promise。
 3. 扩展用 `chrome.debugger.sendCommand` 执行对应 CDP 命令，把结果回包。
 4. `server.js` 按 `id` 找到 Promise，把结果作为 HTTP 响应返回。
+5. 扩展同时把 CDP 事件（`Network.*`、`Runtime.consoleAPICalled`、`Log.entryAdded`、`Fetch.*` 等）
+   通过 WebSocket 上报；服务端按 `clientId` / `tabId` 存入事件环、网络模型、控制台缓冲。
+6. Agent 通过 `/events`、`/network/*`、`/console`、`/intercept/log` 读取。
 
 每个浏览器里的扩展在连接后会上报一个稳定的 `clientId` 和浏览器环境
 （浏览器名/版本、系统、语言、时区、扩展版本、UA），服务端据此区分它们。
@@ -68,15 +71,14 @@ chrome-bridge/
 │   ├── references/cdp-recipes.md
 │   └── scripts/
 │       ├── server.ts             # 桥接服务
-│       ├── bridge.ts             # CLI
-│       └── package.json          # ws 依赖声明
+│       └── bridge.ts             # CLI
 ├── build.mts                     # 构建脚本（esbuild）
 ├── tsconfig.json
 ├── package.json
 ├── README.md
 └── output/                       # 构建产物（不提交）
     ├── extension/                # ← 浏览器加载这个目录
-    └── skills/chrome-bridge/     # ← 含 scripts/*.js + vendored node_modules/ws
+    └── skills/chrome-bridge/     # ← 含单文件 scripts/*.js（ws 已内联，无 node_modules）
 ```
 
 `.opencode/skills/chrome-bridge` 通过目录联接指向 `output/skills/chrome-bridge`，
@@ -177,10 +179,154 @@ node .../bridge.js navigate --browser 1 --tab 123 --url "https://example.com"
 node .../bridge.js reload --browser 1 --tab 123 --bypass-cache
 node .../bridge.js screenshot --browser 1 --tab 123 --file shot.png
 node .../bridge.js send '{"cmd":"ping","browser":"Edge"}'
+
+# 事件 / 网络 / HAR / 控制台 / 性能
+node .../bridge.js events --browser 1 --limit 100
+node .../bridge.js wait-event --browser 1 --tab 123 --method Page.loadEventFired
+node .../bridge.js network start --browser 1 --tab 123
+node .../bridge.js network list --browser 1 --tab 123 --type xhr,fetch --status 2xx
+node .../bridge.js network har --browser 1 --tab 123 --duration 10 --out page.har
+node .../bridge.js console --browser 1 --tab 123 --duration 3 --level error
+node .../bridge.js perf metrics --browser 1 --tab 123
+
+# 请求拦截
+node .../bridge.js intercept add --browser 1 --tab 123 --rule '{"match":{"url":"*ads*"},"action":"block"}'
+node .../bridge.js intercept log --browser 1 --tab 123
+
+# Trace / 视口 / 设备 / 弹窗
+node .../bridge.js trace --browser 1 --tab 123 --duration 5 --out trace.json
+node .../bridge.js viewport --browser 1 --tab 123 --width 1280 --height 720 --dpr 2
+node .../bridge.js device --browser 1 --tab 123 --preset iphone-15
+node .../bridge.js dialog accept --browser 1 --tab 123
 ```
 
 `--browser` 支持 `clientId`、名称（如 `Edge`、`Chrome #2`）或序号（`1`、`2`）。
 只有一个浏览器时可以省略；多个浏览器同时在线时必须指定。
+
+---
+
+## 事件、网络与 HAR
+
+- 事件按 `clientId` / `tabId` 隔离，带自增 `seq`，可用 `since` 增量读取。
+- `Network.enable` 按标签页开启；开启后服务端聚合请求模型。
+- HAR 由事件模型生成，包含请求头、响应头、Cookie、Authorization 和 POST body；
+  **默认不做脱敏**，导出后注意保存位置。
+- 录制产物默认写到当前工作目录的 `chrome-bridge-artifacts/`，可用
+  `CHROME_BRIDGE_OUT_DIR` 或 `--out` 覆盖。
+
+```bash
+# 事件
+node .../bridge.js events --browser Edge --tab 123 --method Network.* --limit 200
+node .../bridge.js events --browser Edge --follow
+node .../bridge.js wait-event --browser Edge --tab 123 --method Network.loadingFinished
+
+# 网络
+node .../bridge.js network start --browser Edge --tab 123
+node .../bridge.js network list --browser Edge --tab 123 --type xhr,fetch --method GET --status 2xx
+node .../bridge.js network detail --browser Edge --request 123.45 --tab 123
+node .../bridge.js network body --browser Edge --tab 123 --request 123.45 --which response
+node .../bridge.js network har --browser Edge --tab 123 --duration 10 --out page.har
+node .../bridge.js network har --browser Edge --tab 123 --no-bodies --out page.har
+node .../bridge.js network clear --browser Edge --tab 123
+node .../bridge.js network stop --browser Edge --tab 123
+
+# 控制台
+node .../bridge.js console --browser Edge --tab 123 --duration 3 --level error --out console.json
+
+# 性能指标（离散快照，不是 trace）
+node .../bridge.js perf metrics --browser Edge --tab 123 --watch 5 --interval 1000
+```
+
+完整的规则、过滤和示例见
+[`.opencode/skills/chrome-bridge/SKILL.md`](../.opencode/skills/chrome-bridge/SKILL.md)。
+
+---
+
+## 请求拦截
+
+用 CDP `Fetch` 域，规则在扩展侧执行，按标签页隔离。
+
+```bash
+# 拦截广告脚本
+node .../bridge.js intercept add --browser Edge --tab 123 --rule '{
+  "match": { "url": "*ads*", "resourceType": ["Script", "Image"] },
+  "action": "block"
+}'
+
+# Mock JSON 接口
+node .../bridge.js intercept add --browser Edge --tab 123 --rule '{
+  "match": { "url": "*/api/user", "method": "GET" },
+  "action": "mock",
+  "status": 200,
+  "headers": { "Content-Type": "application/json" },
+  "body": "{\"name\":\"mock\"}"
+}'
+
+# 给 API 请求加头
+node .../bridge.js intercept add --browser Edge --tab 123 --rule '{
+  "match": { "url": "*/api/*" },
+  "action": "continue",
+  "addHeaders": { "X-Debug": "1" }
+}'
+
+node .../bridge.js intercept list --browser Edge --tab 123
+node .../bridge.js intercept remove --browser Edge --tab 123 --id block-ads
+node .../bridge.js intercept clear --browser Edge --tab 123
+node .../bridge.js intercept log --browser Edge --tab 123
+```
+
+支持的匹配字段：`url`（glob / `regex:` / contains / exact）、`method`、`resourceType`、
+`stage`（Request / Response）、`status`、`requestHeaders`、`responseHeaders`、`postData`。
+支持的 action：`continue`、`block`、`mock`、`redirect`、`delay`；可加 `delayMs`、`times`、`priority`。
+
+没有命中规则的请求会自动 continue；规则出错时会尝试 continue 并写入 `intercept log`。
+任务结束请 `intercept clear`，避免长期影响用户浏览。
+
+---
+
+## Tracing
+
+用 `Tracing` 域录制 DevTools Performance 风格的完整 trace：
+
+```bash
+node .../bridge.js trace --browser Edge --tab 123 --duration 5 --out trace.json
+node .../bridge.js trace --browser Edge --tab 123 --preset full --screenshots --out trace.json
+node .../bridge.js trace start|stop|status|cancel --browser Edge --tab 123
+```
+
+服务端用 `transferMode: "ReturnAsStream"` 启动，`Tracing.end` 后等
+`Tracing.tracingComplete`，再用 `IO.read` 把 stream 写入文件。输出可直接拖进
+[Perfetto UI](https://ui.perfetto.dev/) 或 `chrome://tracing`。
+
+`Performance.getMetrics` 只是离散指标，完整时间线要用 `trace`。
+
+## 视口与设备模拟
+
+```bash
+node .../bridge.js viewport --browser Edge --tab 123 --width 1280 --height 720 --dpr 2
+node .../bridge.js viewport --browser Edge --tab 123 --width 390 --height 844 --mobile --touch
+node .../bridge.js viewport reset --browser Edge --tab 123
+
+node .../bridge.js device list
+node .../bridge.js device --browser Edge --tab 123 --preset iphone-15
+node .../bridge.js device --browser Edge --tab 123 --preset pixel-7
+node .../bridge.js device reset --browser Edge --tab 123
+```
+
+`--dpr 2` 会让截图分辨率翻倍而 CSS 尺寸不变。设备模拟只影响当前标签页。
+
+## JavaScript 弹窗
+
+```bash
+node .../bridge.js dialog accept --browser Edge --tab 123
+node .../bridge.js dialog dismiss --browser Edge --tab 123
+node .../bridge.js dialog set --browser Edge --tab 123 --dismiss
+node .../bridge.js dialog list|clear --browser Edge --tab 123
+node .../bridge.js dialog log --browser Edge --tab 123
+```
+
+`dialog set` 会启用 `Page.enable`，扩展收到 `Page.javascriptDialogOpening` 后自动处理，
+并记录到 `/dialog/log`。规则保存在扩展内存，Service Worker 重启后需重新设置。
 
 ---
 
@@ -205,12 +351,12 @@ node .../bridge.js send '{"cmd":"ping","browser":"Edge"}'
       "arch": "x86-64",
       "language": "zh-CN",
       "timezone": "Asia/Shanghai",
-      "extensionVersion": "1.2.0",
+      "extensionVersion": "1.4.0",
       "connectedForMs": 12345,
       "registered": true
     }
   ],
-  "server": { "version": "2.0.0", "port": 8765, "uptimeMs": 12345 }
+  "server": { "version": "2.2.0", "port": 8765, "uptimeMs": 12345 }
 }
 ```
 
@@ -244,6 +390,32 @@ curl -X POST http://127.0.0.1:8765/cmd \
   -d '{"browser":"Edge","cmd":"tabs","query":{"active":true}}'
 ```
 
+### 事件 / 网络 / 控制台接口
+
+| 接口 | 说明 |
+| --- | --- |
+| `GET /events?browser=&tabId=&method=&since=&limit=` | 读取事件（`method` 支持 `Network.*`） |
+| `GET /events/wait?browser=&method=&since=&timeout=` | 长轮询等待事件 |
+| `GET /events/cursor?browser=` | 当前事件游标 |
+| `GET /network/requests?browser=&tabId=&type=&method=&status=&url=` | 请求列表 |
+| `GET /network/requests/<requestId>?browser=&tabId=` | 请求详情 |
+| `GET /network/body?browser=&requestId=&which=response|request` | 响应体 / POST body |
+| `GET /network/har?browser=&tabId=&includeBodies=true` | 导出 HAR |
+| `POST /network/clear?browser=&tabId=` | 清空网络模型 |
+| `GET /console?browser=&tabId=&level=&since=` | 控制台日志 |
+| `POST /console/clear?browser=` | 清空控制台缓冲 |
+| `GET /intercept/log?browser=&tabId=` | 拦截命中日志 |
+| `POST /intercept/log/clear?browser=` | 清空拦截日志 |
+| `POST /trace/start` | 开始 trace（body: `browser`, `tabId`, `categories`, `out`） |
+| `POST /trace/stop` | 停止并写入文件 |
+| `GET /trace/status?browser=&tabId=` | 当前 trace 状态 |
+| `POST /trace/cancel` | 取消 trace |
+| `GET /dialog/log?browser=&tabId=` | 弹窗日志 |
+| `POST /dialog/log/clear?browser=` | 清空弹窗日志 |
+
+事件缓冲默认上限：5000 条 / 16 MB（`BRIDGE_EVENT_LIMIT`、`BRIDGE_EVENT_BYTES`）。
+溢出时返回 `dropped` 计数，建议缩短录制时间或调大上限。
+
 ---
 
 ## 扩展命令参考
@@ -262,6 +434,11 @@ curl -X POST http://127.0.0.1:8765/cmd \
 | `navigate` | `tabId`, `url` | 让标签页跳转到指定地址 |
 | `reload` | `tabId`, `bypassCache?` | 重新加载标签页（对 discarded 标签页先调用它） |
 | `activate` | `tabId`, `windowId?` | 激活标签页，可同时聚焦窗口 |
+| `intercept` | `op`, `tabId`, `rules` / `rule` / `id` | 设置 Fetch 拦截规则（扩展侧执行） |
+| `dialog` | `op`, `tabId`, `accept`, `promptText?` | 处理或自动处理 JavaScript 弹窗 |
+
+扩展还会主动上报 CDP 事件（`{ type: "event", tabId, method, params }`），
+服务端自动写入事件环、网络模型和控制台缓冲，不需要额外命令。
 
 ### 常用示例
 
@@ -306,6 +483,10 @@ curl -X POST http://127.0.0.1:8765/cmd \
   这是 CDP 能力所必需的。
 - 扩展附着某个标签页时，页面顶部会出现 **「OC CDP Bridge 正在调试此浏览器」** 黄条，
   这是 Chrome 的安全提示，不是错误。调用 `detach` 可移除。
+- 网络事件、HAR、控制台日志会**完整保留**请求头、响应头、Cookie、Authorization 和 POST body，
+  默认不做脱敏。导出文件默认写入当前工作目录的 `chrome-bridge-artifacts/`，请自行注意敏感信息。
+- 拦截规则会暂停标签页的请求；没有命中规则时自动 continue。任务结束请清理规则，
+  避免页面长期处于 Fetch 拦截状态。
 - 请只在自己信任的环境中使用，不要把桥接端口暴露出去。
 
 ---
@@ -336,10 +517,26 @@ curl -X POST http://127.0.0.1:8765/cmd \
 先确认目标标签页没有 `discarded: true`（Chrome 已卸载该页面）。对 discarded 标签页发 CDP 会一直等到超时，
 先 `reload --tab <id>` 并等 `status: "complete"`。其他情况可重试、加 `timeout` 字段，或换用更轻的命令。
 
-**Q：旧版扩展（1.0.0）还能用吗？**
-能。旧扩展不会上报身份，服务端会在 4 秒宽限期后根据 WebSocket 握手的 UA
-推断浏览器（例如 `Chrome 158 · win`），`ping` / `tabs` / `cdp` / `eval` 等命令仍可用；
-`env` / `info` 需要重新加载新版扩展。CLI 的 `ensure` / `env` 会自动退化为用 `tabs` 拼环境。
+**Q：网络列表为空？**
+`Network.enable` 是按标签页开启的，先运行 `network start --tab <id>`，再触发页面请求。
+如果标签页是 discarded，先 `reload --tab <id>`。
+
+**Q：HAR 里没有响应体？**
+响应体可能已被浏览器释放。尽量在页面加载前开始录制，或调大 `Network.enable` 的
+`maxResourceBufferSize`。也可以用 `network body --request <id>` 单独尝试拉取。
+
+**Q：`events` 返回 `dropped > 0`？**
+事件缓冲溢出。缩短录制时间，或调大 `BRIDGE_EVENT_LIMIT` / `BRIDGE_EVENT_BYTES`。
+
+**Q：拦截后页面卡住 / 请求一直 pending？**
+先 `intercept clear --tab <id>`。查看 `intercept log` 是否有规则报错；没有命中规则的请求会自动放行，
+但如果 Fetch 会话异常，清除规则并重新 `intercept add` 即可。
+
+**Q：旧版扩展还能用吗？**
+能。低于 1.4.0 的扩展不会上报身份、也不会转发 CDP 事件，服务端会在 4 秒宽限期后根据
+WebSocket 握手 UA 推断浏览器（例如 `Chrome 158 · win`），`ping` / `tabs` / `cdp` / `eval`
+等命令仍可用；`env` / `info` / 网络 / HAR / 控制台 / 拦截 / 自动弹窗需要重新加载 `output/extension`（1.4.0+）。
+CLI 的 `ensure` / `env` 会自动退化为用 `tabs` 拼环境。
 
 **Q：Chrome 重启后还要重新加载扩展吗？**
 不用。扩展会保留，运行 `node output/skills/chrome-bridge/scripts/bridge.js ensure` 重新拉起服务即可。
@@ -359,6 +556,12 @@ curl -X POST http://127.0.0.1:8765/cmd \
   项目用 `chrome.alarms` 每 30 秒唤醒一次，并依靠 WebSocket 活动续命，保证断线自动重连。
 - `clientId` 保存在 `chrome.storage.local`，同一个浏览器重连后保持不变；
   同一 `clientId` 建立新连接时，服务端会替换旧连接并拒绝旧连接上的未完成命令。
+- 扩展通过 `chrome.debugger.onEvent` 转发 CDP 事件；`Network.dataReceived` 等高频事件会被过滤。
+  服务端事件环默认 5000 条 / 16 MB，网络模型默认 5000 条，控制台默认 2000 条，均可通过环境变量调整。
+- HAR 由 `Network.requestWillBeSent` / `responseReceived` / `loadingFinished` 等事件聚合生成；
+  响应体通过 `Network.getResponseBody` 按需拉取。
+- Fetch 拦截规则在扩展侧匹配，未命中时自动 `continueRequest` / `continueResponse`；
+  规则支持 `Request` 和 `Response` 两个阶段，按 `priority` 降序匹配，`times` 用完后自动失效。
 - 扩展通过「空格文本 + 绿色背景」的角标实现纯色小圆点效果。
 
 ---

@@ -5,7 +5,7 @@
  *
  *   output/
  *   ├── extension/                 浏览器扩展（background.js / popup.js / 静态资源）
- *   └── skills/chrome-bridge/      Agent skill（SKILL.md + scripts + vendored ws）
+ *   └── skills/chrome-bridge/      Agent skill（SKILL.md + 单文件 scripts，ws 已内联）
  *
  * 用法：
  *   node build.mts            生产构建（压缩、去注释，并打包 zip）
@@ -213,20 +213,21 @@ async function main(): Promise<void> {
       ...common
     }),
 
-    // 服务端 / CLI：CommonJS，ws 作为外部依赖（由下方 vendor）
+    // 服务端 / CLI：打成单文件 CommonJS，ws 直接内联，不产出 node_modules
     build({
       entryPoints: [path.join(SRC_SKILL, 'scripts', 'server.ts')],
       outfile: path.join(OUT_SCRIPTS, 'server.js'),
-      bundle: false,
+      bundle: true,
       platform: 'node',
       format: 'cjs',
       target: ['node18'],
+      external: ['bufferutil', 'utf-8-validate'],
       ...common
     }),
     build({
       entryPoints: [path.join(SRC_SKILL, 'scripts', 'bridge.ts')],
       outfile: path.join(OUT_SCRIPTS, 'bridge.js'),
-      bundle: false,
+      bundle: true,
       platform: 'node',
       format: 'cjs',
       target: ['node18'],
@@ -240,32 +241,20 @@ async function main(): Promise<void> {
 
   copyFile(path.join(SRC_SKILL, 'SKILL.md'), path.join(OUT_SKILL, 'SKILL.md'));
   copyDir(path.join(SRC_SKILL, 'references'), path.join(OUT_SKILL, 'references'));
-  copyFile(
-    path.join(SRC_SKILL, 'scripts', 'package.json'),
-    path.join(OUT_SCRIPTS, 'package.json')
-  );
 
-  // 5. vendor ws（1B）：离线也能启动服务
-  const wsSrc = path.join(ROOT, 'node_modules', 'ws');
-  if (!fs.existsSync(wsSrc)) {
-    throw new Error('node_modules/ws 不存在，请先运行 npm install');
-  }
-  copyDir(wsSrc, path.join(OUT_SCRIPTS, 'node_modules', 'ws'));
-
-  // 6. 重建 .opencode/skills 联接
+  // 5. 重建 .opencode/skills 联接
   linkSkill();
 
-  // 7. 打包两个压缩包（用于 GitHub Releases）
+  // 6. 打包两个压缩包（用于 GitHub Releases）
   zipFolder(OUT_EXT, ZIP_EXT, 'chrome-bridge-extension');
   zipFolder(OUT_SKILL, ZIP_SKILL, 'chrome-bridge');
 
-  // 8. 输出摘要
+  // 7. 输出摘要
   console.log('[build] 完成：');
   console.log(`  ${path.relative(ROOT, path.join(OUT_EXT, 'background.js'))}`);
   console.log(`  ${path.relative(ROOT, path.join(OUT_EXT, 'popup.js'))}`);
   console.log(`  ${path.relative(ROOT, path.join(OUT_SCRIPTS, 'server.js'))}`);
   console.log(`  ${path.relative(ROOT, path.join(OUT_SCRIPTS, 'bridge.js'))}`);
-  console.log(`  ${path.relative(ROOT, path.join(OUT_SCRIPTS, 'node_modules', 'ws'))}/`);
   for (const z of [ZIP_EXT, ZIP_SKILL]) {
     console.log(`  ${path.relative(ROOT, z)} (${(fs.statSync(z).size / 1024).toFixed(1)} KB)`);
   }

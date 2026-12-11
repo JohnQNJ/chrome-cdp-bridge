@@ -4,6 +4,10 @@ node_modules/
 # 构建产物
 output/
 
+# 旧结构残留（已迁移到 output/，不再使用）
+/extension/
+/server.js
+
 # 运行日志
 server.log
 server.err.log

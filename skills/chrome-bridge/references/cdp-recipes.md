@@ -10,9 +10,9 @@ BRIDGE="node .opencode/skills/chrome-bridge/scripts/bridge.js"
 
 并已经通过 `ensure` 拿到目标浏览器的 `--browser` 选择器和标签页 `tabId`。
 
-> 当前桥接是**请求/响应**模式：能执行任意 CDP 命令，但不会把
-> `Network.requestWillBeSent`、`Runtime.consoleAPICalled` 这类**事件**持续推给 Agent。
-> 需要事件时，用轮询式命令（如 `Network.getResponseBody`、`Runtime.evaluate` 读日志）代替。
+> 桥接现在会把 CDP 事件转发给 Agent（`Network.*`、`Runtime.consoleAPICalled`、`Log.entryAdded`、`Fetch.*` 等）。
+> 网络请求、HAR、控制台日志优先用 `network` / `console` / `events` 子命令，见 SKILL.md 第 4 节；
+> 原始 `cdp` 仍然可以执行一次性命令。
 
 > **Windows PowerShell 注意**：下面示例使用 bash 风格的单引号 JSON。
 > PowerShell 5.1 会吞掉参数内的双引号；简单对象通常能被 CLI 宽松解析，
@@ -198,8 +198,8 @@ $BRIDGE eval --browser Edge --tab 123 \
 ## 网络
 
 ```bash
-# 启用 Network 域（当前桥接不转发事件，但部分命令需要先 enable）
-$BRIDGE cdp --browser Edge --tab 123 --method Network.enable
+# 启用 Network 域（事件会转发给桥接服务；更推荐用 network start）
+$BRIDGE network start --browser Edge --tab 123
 
 # 清缓存
 $BRIDGE cdp --browser Edge --tab 123 --method Network.clearBrowserCache
@@ -208,8 +208,8 @@ $BRIDGE cdp --browser Edge --tab 123 --method Network.clearBrowserCache
 $BRIDGE cdp --browser Edge --tab 123 --method Network.setExtraHTTPHeaders \
   --params '{"headers":{"X-Debug":"1"}}'
 
-# 读取某个请求的响应体（需要 requestId，通常要配合事件；当前桥接不转发事件）
-# $BRIDGE cdp ... --method Network.getResponseBody --params '{"requestId":"..."}'
+# 读取某个请求的响应体（需要 requestId；也可以用 network body）
+# $BRIDGE network body --browser Edge --tab 123 --request <requestId> --which response
 ```
 
 ---

@@ -12,7 +12,7 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import * as os from 'node:os';
-import { spawn, spawnSync, execSync } from 'node:child_process';
+import { spawn, execSync } from 'node:child_process';
 
 const PORT = Number(process.env.BRIDGE_PORT || 8765);
 const HOST = '127.0.0.1';
@@ -118,6 +118,157 @@ function fmtDuration(ms: number | null | undefined): string {
   if (m < 60) return m + 'm ' + (s % 60) + 's';
   const h = Math.floor(m / 60);
   return h + 'h ' + (m % 60) + 'm';
+}
+
+function fmtBytes(n: number | null | undefined): string {
+  if (n == null) return '-';
+  if (n < 1024) return n + ' B';
+  if (n < 1024 * 1024) return (n / 1024).toFixed(1) + ' KB';
+  return (n / (1024 * 1024)).toFixed(1) + ' MB';
+}
+
+/**
+ * 智能体的工作输出目录：默认是当前工作目录下的 chrome-bridge-artifacts。
+ * 可用 CHROME_BRIDGE_OUT_DIR 覆盖，或用 --out 指定单个文件。
+ */
+function outputDir(): string {
+  const dir =
+    process.env.CHROME_BRIDGE_OUT_DIR ||
+    path.join(process.cwd(), 'chrome-bridge-artifacts');
+  fs.mkdirSync(dir, { recursive: true });
+  return dir;
+}
+
+function artifactPath(opts: Opts, defaultName: string): string {
+  const p =
+    opts.out && opts.out !== true
+      ? path.resolve(String(opts.out))
+      : path.join(outputDir(), defaultName);
+  fs.mkdirSync(path.dirname(p), { recursive: true });
+  return p;
+}
+
+interface DevicePreset {
+  name: string;
+  width: number;
+  height: number;
+  dpr: number;
+  mobile: boolean;
+  touch: boolean;
+  ua: string;
+}
+
+const DEVICE_PRESETS: Record<string, DevicePreset> = {
+  'iphone-15': {
+    name: 'iPhone 15',
+    width: 393,
+    height: 852,
+    dpr: 3,
+    mobile: true,
+    touch: true,
+    ua: 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1'
+  },
+  'iphone-se': {
+    name: 'iPhone SE',
+    width: 375,
+    height: 667,
+    dpr: 2,
+    mobile: true,
+    touch: true,
+    ua: 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1'
+  },
+  'pixel-7': {
+    name: 'Pixel 7',
+    width: 412,
+    height: 915,
+    dpr: 2.625,
+    mobile: true,
+    touch: true,
+    ua: 'Mozilla/5.0 (Linux; Android 13; Pixel 7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/141.0.0.0 Mobile Safari/537.36'
+  },
+  'galaxy-s23': {
+    name: 'Galaxy S23',
+    width: 360,
+    height: 780,
+    dpr: 3,
+    mobile: true,
+    touch: true,
+    ua: 'Mozilla/5.0 (Linux; Android 13; SM-S911B) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/141.0.0.0 Mobile Safari/537.36'
+  },
+  'ipad-mini': {
+    name: 'iPad mini',
+    width: 744,
+    height: 1133,
+    dpr: 2,
+    mobile: true,
+    touch: true,
+    ua: 'Mozilla/5.0 (iPad; CPU OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1'
+  },
+  'desktop-1280': {
+    name: 'Desktop 1280x720',
+    width: 1280,
+    height: 720,
+    dpr: 1,
+    mobile: false,
+    touch: false,
+    ua: ''
+  },
+  'desktop-1920': {
+    name: 'Desktop 1920x1080',
+    width: 1920,
+    height: 1080,
+    dpr: 1,
+    mobile: false,
+    touch: false,
+    ua: ''
+  },
+  'macbook-1440': {
+    name: 'MacBook 1440x900 @2x',
+    width: 1440,
+    height: 900,
+    dpr: 2,
+    mobile: false,
+    touch: false,
+    ua: ''
+  }
+};
+
+const TRACE_PRESETS: Record<string, string[]> = {
+  minimal: ['devtools.timeline', 'toplevel'],
+  default: ['devtools.timeline', 'toplevel', 'v8', 'blink', 'cc', 'gpu'],
+  full: [
+    'devtools.timeline',
+    'toplevel',
+    'v8',
+    'blink',
+    'cc',
+    'gpu',
+    'netlog',
+    'latencyInfo',
+    'blink.user_timing',
+    'disabled-by-default-v8.cpu_profiler',
+    'disabled-by-default-devtools.timeline',
+    'disabled-by-default-devtools.timeline.frame'
+  ],
+  screenshots: [
+    'devtools.timeline',
+    'toplevel',
+    'v8',
+    'blink',
+    'cc',
+    'gpu',
+    'disabled-by-default-devtools.screenshot'
+  ]
+};
+
+function findDevicePreset(raw: string): DevicePreset | null {
+  const key = String(raw || '').trim().toLowerCase().replace(/\s+/g, '-');
+  if (DEVICE_PRESETS[key]) return DEVICE_PRESETS[key];
+  for (const [k, v] of Object.entries(DEVICE_PRESETS)) {
+    if (v.name.toLowerCase() === String(raw).toLowerCase()) return v;
+    if (k === key) return v;
+  }
+  return null;
 }
 
 /**
@@ -243,6 +394,49 @@ async function cmd(body: any, timeoutMs = DEFAULT_TIMEOUT): Promise<any> {
   return r.data;
 }
 
+async function get(pathname: string, timeoutMs = 10000): Promise<any> {
+  const r = await request('GET', pathname, undefined, timeoutMs);
+  if (!r.data || r.data.ok !== true) {
+    const d = r.data || {};
+    const err: any = new Error(d.error || d.code || `HTTP ${r.status}`);
+    err.status = r.status;
+    err.data = d;
+    throw err;
+  }
+  return r.data;
+}
+
+async function post(pathname: string, body: any, timeoutMs = 30000): Promise<any> {
+  const r = await request('POST', pathname, body, timeoutMs);
+  if (!r.data || r.data.ok !== true) {
+    const d = r.data || {};
+    const err: any = new Error(d.error || d.code || `HTTP ${r.status}`);
+    err.status = r.status;
+    err.data = d;
+    throw err;
+  }
+  return r.data;
+}
+
+async function sendCdp(
+  tabId: number,
+  method: string,
+  params: any = {},
+  browser?: unknown
+): Promise<any> {
+  return cmd({ cmd: 'cdp', tabId, method, params, browser });
+}
+
+function qs(params: Record<string, any>): string {
+  const u = new URLSearchParams();
+  for (const [k, v] of Object.entries(params)) {
+    if (v == null || v === '' || v === false) continue;
+    u.set(k, String(v));
+  }
+  const s = u.toString();
+  return s ? '?' + s : '';
+}
+
 // ---------------------------------------------------------------------------
 // 启动 / 重启桥接服务
 // ---------------------------------------------------------------------------
@@ -286,24 +480,7 @@ async function stopPid(pid: number | null): Promise<boolean> {
   return !(await health(500));
 }
 
-function installDeps(dir: string): void {
-  if (fs.existsSync(path.join(dir, 'node_modules', 'ws'))) return;
-
-  console.error('[chrome-bridge] 首次运行，正在安装依赖 ws ...');
-  const npm = process.platform === 'win32' ? 'npm.cmd' : 'npm';
-  const r = spawnSync(npm, ['install', '--omit=dev', '--no-audit', '--no-fund'], {
-    cwd: dir,
-    stdio: 'inherit',
-    shell: process.platform === 'win32'
-  });
-  if (r.status !== 0) {
-    throw new Error('npm install 失败，请手动在 scripts 目录运行 npm install');
-  }
-}
-
 async function startServer(dir: string): Promise<ServerInfo> {
-  installDeps(dir);
-
   const logs = logDir();
   const outFd = fs.openSync(path.join(logs, 'server.log'), 'a');
   const errFd = fs.openSync(path.join(logs, 'server.err.log'), 'a');
@@ -806,6 +983,880 @@ async function cmdSend(opts: Opts): Promise<void> {
   printResult(r, opts);
 }
 
+function formatEvent(ev: any): string {
+  const p = ev.params || {};
+  let detail = '';
+  switch (ev.method) {
+    case 'Network.requestWillBeSent':
+      detail = `${p.request?.method || ''} ${p.request?.url || ''}`;
+      break;
+    case 'Network.responseReceived':
+      detail = `${p.response?.status ?? ''} ${p.response?.url || ''}`;
+      break;
+    case 'Network.loadingFinished':
+      detail = `requestId=${p.requestId || ''} ${fmtBytes(p.encodedDataLength)}`;
+      break;
+    case 'Runtime.consoleAPICalled':
+      detail = `[${p.type}] ${(p.args || [])
+        .map((a: any) => a.value ?? a.description ?? '')
+        .join(' ')}`;
+      break;
+    case 'Runtime.exceptionThrown':
+      detail = `${p.exceptionDetails?.text || ''} ${
+        p.exceptionDetails?.exception?.description || ''
+      }`;
+      break;
+    case 'Log.entryAdded':
+      detail = `[${p.entry?.level || ''}] ${p.entry?.text || ''}`;
+      break;
+    case 'Fetch.requestPaused':
+      detail = `${p.request?.method || ''} ${p.request?.url || ''}${
+        p.responseStatusCode ? ' status=' + p.responseStatusCode : ''
+      }`;
+      break;
+    default:
+      detail = truncate(JSON.stringify(p), 200);
+  }
+  return `#${ev.seq} tab=${ev.tabId ?? '-'} ${ev.method} ${detail}`.trim();
+}
+
+const NETWORK_ENABLE_PARAMS = {
+  maxTotalBufferSize: 100_000_000,
+  maxResourceBufferSize: 50_000_000,
+  maxPostDataSize: 10_000_000
+};
+
+async function enableNetwork(tabId: number | string | undefined, browser: unknown): Promise<any> {
+  return cmd({
+    cmd: 'cdp',
+    tabId: Number(tabId),
+    method: 'Network.enable',
+    params: NETWORK_ENABLE_PARAMS,
+    browser
+  });
+}
+
+async function cmdEvents(opts: Opts): Promise<void> {
+  const limit = Number(opts.limit || 100);
+  const base = {
+    browser: opts.browser,
+    tabId: opts.tab,
+    method: opts.method,
+    limit
+  };
+
+  if (opts.follow) {
+    let cursor = opts.since != null ? Number(opts.since) : undefined;
+    if (cursor == null) {
+      const c = await get('/events/cursor' + qs({ browser: opts.browser }));
+      cursor = c.cursor;
+    }
+    console.log(`[chrome-bridge] 从 cursor ${cursor} 开始跟随事件，Ctrl+C 退出`);
+    while (true) {
+      const r = await get('/events' + qs({ ...base, since: cursor }));
+      for (const ev of r.events) console.log(formatEvent(ev));
+      cursor = r.next;
+      await sleep(800);
+    }
+  }
+
+  const r = await get('/events' + qs({ ...base, since: opts.since }));
+  if (opts.json) {
+    console.log(JSON.stringify(r, null, 2));
+    return;
+  }
+  console.log(
+    `浏览器：${r.browser.name || r.browser.clientId} · ${r.events.length} 条事件 · next=${r.next}` +
+      (r.dropped ? ` · dropped=${r.dropped}` : '')
+  );
+  for (const ev of r.events) console.log(formatEvent(ev));
+}
+
+async function cmdWaitEvent(opts: Opts): Promise<void> {
+  if (!requireOpt(opts, 'method', 'wait-event --method <CDP method> [--tab] [--timeout]')) return;
+
+  let since = opts.since != null ? Number(opts.since) : undefined;
+  if (since == null) {
+    const c = await get('/events/cursor' + qs({ browser: opts.browser }));
+    since = c.cursor;
+  }
+
+  const timeout = Number(opts.timeout || 30000);
+  const r = await get(
+    '/events/wait' +
+      qs({
+        browser: opts.browser,
+        tabId: opts.tab,
+        method: opts.method,
+        since,
+        timeout
+      }),
+    timeout + 5000
+  );
+
+  if (opts.json) {
+    console.log(JSON.stringify(r, null, 2));
+    return;
+  }
+  if (r.timeout) {
+    console.error(`等待超时：${opts.method}`);
+    process.exitCode = 1;
+    return;
+  }
+  for (const ev of r.events) console.log(formatEvent(ev));
+}
+
+async function cmdNetworkStart(opts: Opts): Promise<void> {
+  if (!requireOpt(opts, 'tab', 'network start --tab <id> [--browser]')) return;
+  const r = await enableNetwork(opts.tab, opts.browser);
+  console.log(`Network 已开启：${r.browser.name || r.browser.clientId} · tab ${opts.tab}`);
+}
+
+async function cmdNetworkStop(opts: Opts): Promise<void> {
+  if (!requireOpt(opts, 'tab', 'network stop --tab <id> [--browser]')) return;
+  const r = await cmd({
+    cmd: 'cdp',
+    tabId: Number(opts.tab),
+    method: 'Network.disable',
+    browser: opts.browser
+  });
+  console.log(`Network 已关闭：${r.browser.name || r.browser.clientId} · tab ${opts.tab}`);
+}
+
+async function cmdNetworkList(opts: Opts): Promise<void> {
+  const r = await get(
+    '/network/requests' +
+      qs({
+        browser: opts.browser,
+        tabId: opts.tab,
+        type: opts.type,
+        method: opts.method,
+        status: opts.status,
+        url: opts.url,
+        since: opts.since,
+        limit: opts.limit || 100,
+        offset: opts.offset,
+        order: opts.order
+      })
+  );
+
+  if (opts.json) {
+    console.log(JSON.stringify(r, null, 2));
+    return;
+  }
+
+  console.log(
+    `浏览器：${r.browser.name || r.browser.clientId} · 共 ${r.total} 条，显示 ${r.requests.length} 条`
+  );
+  for (const req of r.requests) {
+    const status = req.status != null ? req.status : '...';
+    const dur = req.durationMs != null ? Math.round(req.durationMs) + 'ms' : '-';
+    console.log(
+      `[${req.id}] ${status} ${req.method} ${req.type || '-'} ${dur} ${fmtBytes(req.size)} ${truncate(
+        req.url,
+        180
+      )}`
+    );
+  }
+}
+
+async function cmdNetworkDetail(opts: Opts): Promise<void> {
+  if (!requireOpt(opts, 'request', 'network detail --request <id> [--tab] [--browser]')) return;
+
+  const r = await get(
+    '/network/requests/' +
+      encodeURIComponent(String(opts.request)) +
+      qs({ browser: opts.browser, tabId: opts.tab })
+  );
+
+  if (opts.json) {
+    console.log(JSON.stringify(r, null, 2));
+    return;
+  }
+  console.log(JSON.stringify(r.request, null, 2));
+}
+
+async function cmdNetworkBody(opts: Opts): Promise<void> {
+  if (!requireOpt(opts, 'request', 'network body --request <id> [--which response|request]')) return;
+
+  const which = String(opts.which || 'response').toLowerCase() === 'request' ? 'request' : 'response';
+  const r = await get(
+    '/network/body' +
+      qs({
+        browser: opts.browser,
+        tabId: opts.tab,
+        requestId: opts.request,
+        which
+      }),
+    30000
+  );
+
+  if (opts.json) {
+    console.log(JSON.stringify(r, null, 2));
+    return;
+  }
+
+  const result = r.result || {};
+  const text = result.body != null ? result.body : result.postData;
+  if (opts.out || (result.base64Encoded && text != null)) {
+    const file = artifactPath(opts, `network-body-${Date.now()}.bin`);
+    fs.writeFileSync(file, Buffer.from(text || '', result.base64Encoded ? 'base64' : 'utf8'));
+    console.log(`已保存：${file} (${fs.statSync(file).size} bytes)`);
+    return;
+  }
+  if (text != null) {
+    console.log(String(text));
+    return;
+  }
+  console.log(JSON.stringify(result, null, 2));
+}
+
+async function cmdNetworkHar(opts: Opts): Promise<void> {
+  const duration = Number(opts.duration || 0);
+  const tabId = opts.tab;
+
+  if (duration > 0) {
+    if (!tabId) {
+      console.error('network har --duration 需要 --tab <id>');
+      process.exitCode = 3;
+      return;
+    }
+    await enableNetwork(tabId, opts.browser);
+    console.error(`正在录制网络 ${duration}s ...`);
+    await sleep(duration * 1000);
+    await cmd({
+      cmd: 'cdp',
+      tabId: Number(tabId),
+      method: 'Network.disable',
+      browser: opts.browser
+    });
+  }
+
+  const includeBodies = !opts['no-bodies'];
+  const r = await get(
+    '/network/har' +
+      qs({
+        browser: opts.browser,
+        tabId,
+        includeBodies,
+        since: opts.since
+      }),
+    120000
+  );
+
+  const entries = r.har?.log?.entries?.length || 0;
+  const file = artifactPath(opts, `network-${Date.now()}.har`);
+  fs.writeFileSync(file, JSON.stringify(r.har, null, 2));
+
+  if (opts.json) {
+    console.log(JSON.stringify({ ok: true, file, entries, browser: r.browser }, null, 2));
+    return;
+  }
+  console.log(`HAR 已保存：${file} (${entries} 条请求，bodies=${includeBodies ? 'on' : 'off'})`);
+}
+
+async function cmdNetworkClear(opts: Opts): Promise<void> {
+  const r = await request(
+    'POST',
+    '/network/clear' + qs({ browser: opts.browser, tabId: opts.tab }),
+    undefined,
+    15000
+  );
+  if (!r.data || r.data.ok !== true) throw new Error(r.data?.error || `HTTP ${r.status}`);
+  console.log(`已清空 ${r.data.cleared} 条网络记录`);
+}
+
+async function cmdConsole(opts: Opts): Promise<void> {
+  const duration = Number(opts.duration || 0);
+  let enabled = false;
+
+  if (duration > 0) {
+    if (!opts.tab) {
+      console.error('console --duration 需要 --tab <id>');
+      process.exitCode = 3;
+      return;
+    }
+    await cmd({
+      cmd: 'cdp',
+      tabId: Number(opts.tab),
+      method: 'Runtime.enable',
+      browser: opts.browser
+    });
+    await cmd({
+      cmd: 'cdp',
+      tabId: Number(opts.tab),
+      method: 'Log.enable',
+      browser: opts.browser
+    });
+    enabled = true;
+    console.error(`正在收集控制台日志 ${duration}s ...`);
+    await sleep(duration * 1000);
+  }
+
+  const r = await get(
+    '/console' +
+      qs({
+        browser: opts.browser,
+        tabId: opts.tab,
+        level: opts.level,
+        since: opts.since,
+        limit: opts.limit || 200,
+        order: opts.order || 'asc'
+      }),
+    30000
+  );
+
+  if (opts.out) {
+    const file = artifactPath(opts, `console-${Date.now()}.json`);
+    fs.writeFileSync(file, JSON.stringify(r.entries, null, 2));
+    if (opts.json) console.error(`控制台日志已保存：${file}`);
+    else console.log(`控制台日志已保存：${file}`);
+  }
+
+  if (opts.json) {
+    console.log(JSON.stringify(r, null, 2));
+  } else {
+    for (const e of r.entries) {
+      const time = new Date(e.ts).toLocaleTimeString();
+      const loc = e.url ? ` (${e.url}${e.line != null ? ':' + e.line : ''})` : '';
+      console.log(`${time} ${String(e.level).toUpperCase()} [tab ${e.tabId}] ${e.text}${loc}`);
+    }
+  }
+
+  if (enabled && !opts.keep) {
+    try {
+      await cmd({
+        cmd: 'cdp',
+        tabId: Number(opts.tab),
+        method: 'Runtime.disable',
+        browser: opts.browser
+      });
+    } catch {
+      /* 忽略 */
+    }
+    try {
+      await cmd({
+        cmd: 'cdp',
+        tabId: Number(opts.tab),
+        method: 'Log.disable',
+        browser: opts.browser
+      });
+    } catch {
+      /* 忽略 */
+    }
+  }
+}
+
+async function cmdPerf(opts: Opts): Promise<void> {
+  const sub = String(opts._[1] || 'metrics').toLowerCase();
+  if (sub !== 'metrics') {
+    console.error(`未知 perf 子命令：${sub}（目前支持 metrics）`);
+    process.exitCode = 3;
+    return;
+  }
+  if (!requireOpt(opts, 'tab', 'perf metrics --tab <id> [--watch 5] [--interval 1000]')) return;
+
+  await cmd({
+    cmd: 'cdp',
+    tabId: Number(opts.tab),
+    method: 'Performance.enable',
+    browser: opts.browser
+  });
+
+  const count = Math.max(1, Number(opts.watch || 1));
+  const interval = Math.max(100, Number(opts.interval || 1000));
+  const samples: any[] = [];
+
+  for (let i = 0; i < count; i++) {
+    const r = await cmd({
+      cmd: 'cdp',
+      tabId: Number(opts.tab),
+      method: 'Performance.getMetrics',
+      browser: opts.browser
+    });
+    const metrics: Record<string, number> = {};
+    for (const m of r.result?.metrics || []) metrics[m.name] = m.value;
+    samples.push(metrics);
+    if (i < count - 1) await sleep(interval);
+  }
+
+  if (opts.json) {
+    console.log(JSON.stringify(samples, null, 2));
+    return;
+  }
+
+  for (let i = 0; i < samples.length; i++) {
+    if (samples.length > 1) console.log(`--- sample ${i + 1} ---`);
+    for (const name of Object.keys(samples[i]).sort()) {
+      const v = samples[i][name];
+      const shown = /size|bytes|heap/i.test(name) ? `${fmtBytes(v)} (${v})` : String(v);
+      console.log(`${name.padEnd(32)} ${shown}`);
+    }
+  }
+}
+
+async function cmdIntercept(opts: Opts): Promise<void> {
+  const sub = String(opts._[1] || 'list').toLowerCase();
+
+  if (sub === 'log') {
+    const r = await get(
+      '/intercept/log' +
+        qs({
+          browser: opts.browser,
+          tabId: opts.tab,
+          since: opts.since,
+          limit: opts.limit || 200,
+          order: opts.order || 'asc'
+        }),
+      15000
+    );
+    if (opts.out) {
+      const file = artifactPath(opts, `intercept-${Date.now()}.json`);
+      fs.writeFileSync(file, JSON.stringify(r.entries, null, 2));
+      if (opts.json) console.error(`拦截日志已保存：${file}`);
+      else console.log(`拦截日志已保存：${file}`);
+    }
+    if (opts.json) {
+      console.log(JSON.stringify(r, null, 2));
+      return;
+    }
+    for (const e of r.entries) {
+      console.log(
+        `#${e.seq} tab=${e.tabId ?? '-'} ${e.stage} ${e.action} rule=${e.ruleId || '-'} ` +
+          `status=${e.status ?? '-'} ${e.method} ${truncate(e.url, 160)}` +
+          (e.error ? ` error=${e.error}` : '')
+      );
+    }
+    return;
+  }
+
+  if (!requireOpt(opts, 'tab', 'intercept <add|set|remove|list|clear> --tab <id>')) return;
+
+  const tabId = Number(opts.tab);
+  const base: any = { cmd: 'intercept', tabId, browser: opts.browser };
+
+  if (sub === 'list') {
+    const r = await cmd({ ...base, op: 'list' });
+    if (opts.json) {
+      console.log(JSON.stringify(r, null, 2));
+      return;
+    }
+    console.log(
+      `tab ${tabId} · ${r.result.enabled ? 'enabled' : 'disabled'} · ${r.result.rules.length} 条规则`
+    );
+    console.log(JSON.stringify(r.result.rules, null, 2));
+    return;
+  }
+
+  if (sub === 'clear') {
+    const r = await cmd({ ...base, op: 'clear' });
+    if (opts.json) {
+      console.log(JSON.stringify(r, null, 2));
+      return;
+    }
+    console.log(`已清空 tab ${tabId} 的拦截规则`);
+    return;
+  }
+
+  if (sub === 'remove') {
+    if (!requireOpt(opts, 'id', 'intercept remove --tab <id> --id <ruleId>')) return;
+    const r = await cmd({ ...base, op: 'remove', id: String(opts.id) });
+    if (opts.json) {
+      console.log(JSON.stringify(r, null, 2));
+      return;
+    }
+    console.log(`剩余 ${r.result.rules.length} 条规则`);
+    console.log(JSON.stringify(r.result.rules, null, 2));
+    return;
+  }
+
+  if (sub === 'add' || sub === 'set') {
+    const rule = loadJson(opts, 'rule', 'rule-file');
+    if (rule === undefined) {
+      console.error('缺少 --rule <json> 或 --rule-file <file>');
+      process.exitCode = 3;
+      return;
+    }
+    const rules = Array.isArray(rule) ? rule : [rule];
+    const r = await cmd({ ...base, op: sub === 'add' ? 'add' : 'set', rules });
+    if (opts.json) {
+      console.log(JSON.stringify(r, null, 2));
+      return;
+    }
+    console.log(
+      `tab ${tabId} · ${r.result.enabled ? 'enabled' : 'disabled'} · ${r.result.rules.length} 条规则`
+    );
+    console.log(JSON.stringify(r.result.rules, null, 2));
+    return;
+  }
+
+  console.error(`未知 intercept 子命令：${sub}`);
+  process.exitCode = 3;
+}
+
+async function resetEmulation(tabId: number, browser: unknown, _full: boolean): Promise<string[]> {
+  const errors: string[] = [];
+  const attempts: Array<[string, any]> = [
+    ['Emulation.clearDeviceMetricsOverride', {}],
+    ['Emulation.setTouchEmulationEnabled', { enabled: false }],
+    ['Emulation.setUserAgentOverride', { userAgent: '' }]
+  ];
+  for (const [method, params] of attempts) {
+    try {
+      await sendCdp(tabId, method, params, browser);
+    } catch (e) {
+      errors.push(`${method}: ${String((e && (e as Error).message) || e)}`);
+    }
+  }
+  return errors;
+}
+
+async function cmdViewport(opts: Opts): Promise<void> {
+  if (!requireOpt(opts, 'tab', 'viewport --tab <id> [--width 1280] [--height 720] [--dpr 1] [--mobile] [--touch] [--ua <ua>]')) {
+    return;
+  }
+  const tabId = Number(opts.tab);
+  const sub = String(opts._[1] || 'set').toLowerCase();
+
+  if (sub === 'reset') {
+    const errors = await resetEmulation(tabId, opts.browser, false);
+    if (opts.json) {
+      console.log(JSON.stringify({ ok: errors.length === 0, tabId, errors }, null, 2));
+    } else {
+      console.log(`已清除 tab ${tabId} 的视口模拟${errors.length ? '（部分命令失败）' : ''}`);
+      for (const err of errors) console.error('  ' + err);
+    }
+    return;
+  }
+
+  const width = Number(opts.width || 1280);
+  const height = Number(opts.height || 720);
+  const dpr = Number(opts.dpr || 1);
+  const mobile = !!opts.mobile;
+  const touch = !!opts.touch || mobile;
+  const metrics = {
+    width,
+    height,
+    deviceScaleFactor: dpr,
+    mobile,
+    screenWidth: Number(opts['screen-width'] || width),
+    screenHeight: Number(opts['screen-height'] || height)
+  };
+
+  await sendCdp(tabId, 'Emulation.setDeviceMetricsOverride', metrics, opts.browser);
+  if (touch) {
+    await sendCdp(
+      tabId,
+      'Emulation.setTouchEmulationEnabled',
+      { enabled: true, maxTouchPoints: 5 },
+      opts.browser
+    );
+  }
+  if (opts.ua) {
+    await sendCdp(
+      tabId,
+      'Emulation.setUserAgentOverride',
+      { userAgent: String(opts.ua) },
+      opts.browser
+    );
+  }
+
+  if (opts.json) {
+    console.log(JSON.stringify({ ok: true, tabId, metrics, touch, ua: opts.ua || null }, null, 2));
+    return;
+  }
+  console.log(`视口已设置：${width}x${height} @${dpr}x${mobile ? ' mobile' : ''}${touch ? ' touch' : ''}`);
+  console.log('截图分辨率会随 DPR 变化；用 viewport reset 恢复。');
+}
+
+async function cmdDevice(opts: Opts): Promise<void> {
+  const sub = String(opts._[1] || '').toLowerCase();
+
+  if (sub === 'list' || (!opts.preset && sub === '')) {
+    if (opts.json) {
+      console.log(JSON.stringify(DEVICE_PRESETS, null, 2));
+      return;
+    }
+    console.log('可用设备预设：');
+    for (const [key, v] of Object.entries(DEVICE_PRESETS)) {
+      console.log(
+        `  ${key.padEnd(14)} ${v.name.padEnd(20)} ${v.width}x${v.height} @${v.dpr}x${
+          v.mobile ? ' mobile' : ''
+        }`
+      );
+    }
+    return;
+  }
+
+  if (!requireOpt(opts, 'tab', 'device --tab <id> --preset <name> | device reset --tab <id> | device list')) {
+    return;
+  }
+  const tabId = Number(opts.tab);
+
+  if (sub === 'reset') {
+    const errors = await resetEmulation(tabId, opts.browser, true);
+    if (opts.json) {
+      console.log(JSON.stringify({ ok: errors.length === 0, tabId, errors }, null, 2));
+    } else {
+      console.log(`已清除 tab ${tabId} 的设备模拟${errors.length ? '（部分命令失败）' : ''}`);
+      for (const err of errors) console.error('  ' + err);
+    }
+    return;
+  }
+
+  const raw = String(opts.preset || sub || '');
+  const preset = findDevicePreset(raw);
+  if (!preset) {
+    throw new Error(`未知设备预设：${raw}（用 device list 查看）`);
+  }
+
+  const width = Number(opts.width || preset.width);
+  const height = Number(opts.height || preset.height);
+  const dpr = Number(opts.dpr || preset.dpr);
+  const mobile = opts.mobile != null ? !!opts.mobile : preset.mobile;
+  const touch = opts.touch != null ? !!opts.touch : preset.touch;
+  const ua = opts.ua != null ? String(opts.ua) : preset.ua;
+
+  await sendCdp(
+    tabId,
+    'Emulation.setDeviceMetricsOverride',
+    {
+      width,
+      height,
+      deviceScaleFactor: dpr,
+      mobile,
+      screenWidth: width,
+      screenHeight: height
+    },
+    opts.browser
+  );
+  if (touch) {
+    await sendCdp(
+      tabId,
+      'Emulation.setTouchEmulationEnabled',
+      { enabled: true, maxTouchPoints: 5 },
+      opts.browser
+    );
+  }
+  if (ua) {
+    await sendCdp(tabId, 'Emulation.setUserAgentOverride', { userAgent: ua }, opts.browser);
+  }
+
+  if (opts.json) {
+    console.log(
+      JSON.stringify(
+        { ok: true, tabId, preset: raw, width, height, dpr, mobile, touch, ua },
+        null,
+        2
+      )
+    );
+    return;
+  }
+  console.log(`已模拟：${preset.name} · ${width}x${height} @${dpr}x${mobile ? ' mobile' : ''}`);
+  console.log('用 device reset 恢复。');
+}
+
+function traceCategories(opts: Opts): string[] {
+  let cats: string[];
+  if (opts.categories) {
+    cats = String(opts.categories)
+      .split(',')
+      .map((s) => s.trim())
+      .filter(Boolean);
+  } else {
+    const preset = String(opts.preset || 'default').toLowerCase();
+    cats = [...(TRACE_PRESETS[preset] || TRACE_PRESETS.default)];
+  }
+  if (opts.screenshots && !cats.includes('disabled-by-default-devtools.screenshot')) {
+    cats.push('disabled-by-default-devtools.screenshot');
+  }
+  return [...new Set(cats)];
+}
+
+async function cmdTrace(opts: Opts): Promise<void> {
+  const sub = String(opts._[1] || '').toLowerCase();
+
+  if (['start', 'stop', 'status', 'cancel'].includes(sub)) {
+    if (!requireOpt(opts, 'tab', 'trace start|stop|status|cancel --tab <id> [--browser]')) return;
+    const tabId = Number(opts.tab);
+
+    if (sub === 'start') {
+      const out = artifactPath(opts, `trace-${Date.now()}.json`);
+      const r = await post(
+        '/trace/start',
+        { browser: opts.browser, tabId, out, categories: traceCategories(opts) },
+        20000
+      );
+      if (opts.json) {
+        console.log(JSON.stringify(r, null, 2));
+        return;
+      }
+      console.log(`Trace 已开始：tab ${tabId} · ${r.trace.categories.length} 个 categories`);
+      console.log(`输出：${r.trace.out}`);
+      return;
+    }
+
+    if (sub === 'stop') {
+      const timeout = Number(opts.timeout || 30000);
+      const r = await post('/trace/stop', { browser: opts.browser, tabId, timeout }, timeout + 10000);
+      if (opts.json) {
+        console.log(JSON.stringify(r, null, 2));
+        return;
+      }
+      console.log(`Trace 已保存：${r.trace.out} (${fmtBytes(r.trace.bytes)})`);
+      console.log('可用 Perfetto UI (https://ui.perfetto.dev) 或 chrome://tracing 打开。');
+      return;
+    }
+
+    if (sub === 'status') {
+      const r = await get('/trace/status' + qs({ browser: opts.browser, tabId }));
+      if (opts.json) {
+        console.log(JSON.stringify(r, null, 2));
+        return;
+      }
+      console.log(JSON.stringify(r.trace, null, 2));
+      return;
+    }
+
+    const r = await post('/trace/cancel', { browser: opts.browser, tabId }, 20000);
+    if (opts.json) {
+      console.log(JSON.stringify(r, null, 2));
+      return;
+    }
+    console.log(r.result.cancelled ? `已取消 tab ${tabId} 的 trace` : '没有正在进行的 trace');
+    return;
+  }
+
+  // 一次性：trace --tab 123 --duration 5
+  if (!requireOpt(opts, 'tab', 'trace --tab <id> [--duration 5] [--preset default|full|minimal] [--out trace.json]')) {
+    return;
+  }
+  const tabId = Number(opts.tab);
+  const duration = Math.max(1, Number(opts.duration || 5));
+  const timeout = Number(opts.timeout || 30000);
+  const out = artifactPath(opts, `trace-${Date.now()}.json`);
+  const cats = traceCategories(opts);
+
+  const start = await post('/trace/start', { browser: opts.browser, tabId, out, categories: cats }, 20000);
+  console.error(`正在录制 trace ${duration}s ...`);
+  await sleep(duration * 1000);
+
+  let stop: any;
+  try {
+    stop = await post('/trace/stop', { browser: opts.browser, tabId, timeout }, timeout + 10000);
+  } catch (e) {
+    try {
+      await post('/trace/cancel', { browser: opts.browser, tabId }, 10000);
+    } catch {
+      /* 忽略 */
+    }
+    throw e;
+  }
+
+  if (opts.json) {
+    console.log(JSON.stringify({ ok: true, start, stop }, null, 2));
+    return;
+  }
+  console.log(`Trace 已保存：${stop.trace.out} (${fmtBytes(stop.trace.bytes)})`);
+  console.log('可用 Perfetto UI (https://ui.perfetto.dev) 或 chrome://tracing 打开。');
+}
+
+async function cmdDialog(opts: Opts): Promise<void> {
+  const sub = String(opts._[1] || 'list').toLowerCase();
+
+  if (sub === 'log') {
+    const r = await get(
+      '/dialog/log' +
+        qs({
+          browser: opts.browser,
+          tabId: opts.tab,
+          since: opts.since,
+          limit: opts.limit || 200,
+          order: opts.order || 'asc'
+        }),
+      15000
+    );
+    if (opts.out) {
+      const file = artifactPath(opts, `dialog-${Date.now()}.json`);
+      fs.writeFileSync(file, JSON.stringify(r.entries, null, 2));
+      if (opts.json) console.error(`弹窗日志已保存：${file}`);
+      else console.log(`弹窗日志已保存：${file}`);
+    }
+    if (opts.json) {
+      console.log(JSON.stringify(r, null, 2));
+      return;
+    }
+    for (const e of r.entries) {
+      console.log(
+        `#${e.seq} tab=${e.tabId ?? '-'} ${e.accepted ? 'accepted' : 'dismissed'} ` +
+          `${e.type || 'dialog'} ${e.message || ''}` +
+          (e.error ? ` error=${e.error}` : '')
+      );
+    }
+    return;
+  }
+
+  if (!requireOpt(opts, 'tab', 'dialog accept|dismiss|set|clear|list --tab <id>')) return;
+  const tabId = Number(opts.tab);
+  const base: any = { cmd: 'dialog', tabId, browser: opts.browser };
+
+  if (sub === 'list') {
+    const r = await cmd({ ...base, op: 'list' });
+    if (opts.json) {
+      console.log(JSON.stringify(r, null, 2));
+      return;
+    }
+    console.log(JSON.stringify(r.result, null, 2));
+    return;
+  }
+
+  if (sub === 'clear') {
+    const r = await cmd({ ...base, op: 'clear' });
+    if (opts.json) {
+      console.log(JSON.stringify(r, null, 2));
+      return;
+    }
+    console.log(`已清除 tab ${tabId} 的自动弹窗规则`);
+    return;
+  }
+
+  if (sub === 'set') {
+    const accept = opts.dismiss ? false : true;
+    const r = await cmd({
+      ...base,
+      op: 'set',
+      accept,
+      promptText: opts.text != null ? String(opts.text) : ''
+    });
+    if (opts.json) {
+      console.log(JSON.stringify(r, null, 2));
+      return;
+    }
+    console.log(
+      `tab ${tabId} 自动弹窗：${r.result.auto.accept ? 'accept' : 'dismiss'}` +
+        (r.result.auto.promptText ? ` · prompt="${r.result.auto.promptText}"` : '')
+    );
+    return;
+  }
+
+  if (sub === 'accept' || sub === 'dismiss') {
+    const r = await cmd({
+      ...base,
+      op: sub,
+      promptText: opts.text != null ? String(opts.text) : undefined
+    });
+    if (opts.json) {
+      console.log(JSON.stringify(r, null, 2));
+      return;
+    }
+    console.log(`已${sub === 'accept' ? '接受' : '取消'}当前弹窗`);
+    return;
+  }
+
+  console.error(`未知 dialog 子命令：${sub}`);
+  process.exitCode = 3;
+}
+
 function printResult(r: any, opts: Opts): void {
   if (opts.json) {
     console.log(JSON.stringify(r, null, 2));
@@ -821,7 +1872,24 @@ function printResult(r: any, opts: Opts): void {
 
 function parseArgs(argv: string[]): Opts {
   const opts: Opts = { _: [] };
-  const booleans = new Set(['json', 'full', 'open', 'no-await', 'full-page', 'bypass-cache']);
+  const booleans = new Set([
+    'json',
+    'full',
+    'open',
+    'no-await',
+    'full-page',
+    'bypass-cache',
+    'follow',
+    'no-bodies',
+    'include-bodies',
+    'keep',
+    'help',
+    'screenshots',
+    'mobile',
+    'touch',
+    'accept',
+    'dismiss'
+  ]);
 
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
@@ -863,15 +1931,50 @@ const USAGE = `chrome-bridge CLI
   node bridge.js screenshot --tab <id> [--file out.png] [--full-page] [--browser <sel>]
   node bridge.js send '<json body>' | send --body-file <file>
 
+  node bridge.js events [--browser <sel>] [--tab <id>] [--method <m>] [--since <seq>] [--limit 100] [--follow] [--json]
+  node bridge.js wait-event --method <m> [--browser <sel>] [--tab <id>] [--timeout 30000] [--since <seq>]
+  node bridge.js network start|stop --tab <id> [--browser <sel>]
+  node bridge.js network list [--browser <sel>] [--tab <id>] [--type xhr,fetch] [--method GET] [--status 2xx,400-499] [--url <pattern>] [--limit 100] [--json]
+  node bridge.js network detail --request <id> [--browser <sel>] [--tab <id>] [--json]
+  node bridge.js network body --request <id> [--which response|request] [--out <file>] [--browser <sel>] [--tab <id>]
+  node bridge.js network har [--duration 10] [--no-bodies] [--out <file>] [--browser <sel>] [--tab <id>]
+  node bridge.js network clear [--browser <sel>] [--tab <id>]
+  node bridge.js console [--duration 3] [--browser <sel>] [--tab <id>] [--level error] [--out <file>] [--keep] [--json]
+  node bridge.js perf metrics --tab <id> [--watch 5] [--interval 1000] [--browser <sel>] [--json]
+  node bridge.js intercept add|set --tab <id> --rule <json|@file|-> [--rule-file <file>] [--browser <sel>]
+  node bridge.js intercept remove --tab <id> --id <ruleId> [--browser <sel>]
+  node bridge.js intercept list|clear --tab <id> [--browser <sel>] [--json]
+  node bridge.js intercept log [--browser <sel>] [--tab <id>] [--since <seq>] [--limit 200] [--out <file>] [--json]
+
+  node bridge.js viewport --tab <id> [--width 1280] [--height 720] [--dpr 1] [--mobile] [--touch] [--ua <ua>] [--browser <sel>]
+  node bridge.js viewport reset --tab <id> [--browser <sel>]
+  node bridge.js device list [--json]
+  node bridge.js device --tab <id> --preset <iphone-15|pixel-7|ipad-mini|desktop-1280|...> [--browser <sel>]
+  node bridge.js device reset --tab <id> [--browser <sel>]
+
+  node bridge.js trace --tab <id> [--duration 5] [--preset default|full|minimal|screenshots] [--screenshots] [--categories <a,b>] [--out trace.json] [--browser <sel>]
+  node bridge.js trace start|stop|status|cancel --tab <id> [--browser <sel>]
+
+  node bridge.js dialog accept|dismiss --tab <id> [--text <prompt>] [--browser <sel>]
+  node bridge.js dialog set --tab <id> [--accept|--dismiss] [--text <prompt>] [--browser <sel>]
+  node bridge.js dialog list|clear --tab <id> [--browser <sel>] [--json]
+  node bridge.js dialog log [--browser <sel>] [--tab <id>] [--since <seq>] [--limit 200] [--out <file>] [--json]
+
 浏览器选择器 <sel>：clientId、名称（如 Edge / "Chrome #2"）或序号（1、2）。
 多浏览器同时在线时必须指定 --browser。
 
-JSON 参数也可以写成 --query-file/--params-file <file>，或用 @file 从文件读取。
+JSON 参数也可以写成 --query-file/--params-file/--rule-file <file>，或用 @file 从文件读取。
+录制产物默认写到当前工作目录的 chrome-bridge-artifacts/，可用 CHROME_BRIDGE_OUT_DIR 或 --out 覆盖。
 `;
 
 async function main(): Promise<void> {
   const opts = parseArgs(process.argv.slice(2));
   const command = opts._[0] || 'ensure';
+
+  if (opts.help) {
+    console.log(USAGE);
+    return;
+  }
 
   try {
     switch (command) {
@@ -885,6 +1988,30 @@ async function main(): Promise<void> {
       case 'reload': await cmdReload(opts); break;
       case 'screenshot': await cmdScreenshot(opts); break;
       case 'send': await cmdSend(opts); break;
+      case 'events': await cmdEvents(opts); break;
+      case 'wait-event': await cmdWaitEvent(opts); break;
+      case 'network': {
+        const sub = String(opts._[1] || 'list').toLowerCase();
+        if (sub === 'start') await cmdNetworkStart(opts);
+        else if (sub === 'stop') await cmdNetworkStop(opts);
+        else if (sub === 'list') await cmdNetworkList(opts);
+        else if (sub === 'detail') await cmdNetworkDetail(opts);
+        else if (sub === 'body') await cmdNetworkBody(opts);
+        else if (sub === 'har') await cmdNetworkHar(opts);
+        else if (sub === 'clear') await cmdNetworkClear(opts);
+        else {
+          console.error(`未知 network 子命令：${sub}`);
+          process.exitCode = 3;
+        }
+        break;
+      }
+      case 'console': await cmdConsole(opts); break;
+      case 'perf': await cmdPerf(opts); break;
+      case 'intercept': await cmdIntercept(opts); break;
+      case 'viewport': await cmdViewport(opts); break;
+      case 'device': await cmdDevice(opts); break;
+      case 'trace': await cmdTrace(opts); break;
+      case 'dialog': await cmdDialog(opts); break;
       case 'help':
       case '--help':
       case '-h':
