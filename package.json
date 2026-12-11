@@ -1,6 +1,6 @@
 {
   "name": "chrome-cdp-bridge",
-  "version": "2.2.3",
+  "version": "2.2.4",
   "private": true,
   "description": "Local HTTP <-> WebSocket bridge that lets an agent drive one or more Chromium browsers through a chrome.debugger extension",
   "scripts": {

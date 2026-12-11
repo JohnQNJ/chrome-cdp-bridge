@@ -22,7 +22,7 @@ const HOST = '127.0.0.1';
 const TOKEN = process.env.BRIDGE_TOKEN || '';
 const CMD_TIMEOUT = Number(process.env.BRIDGE_TIMEOUT || 20000);
 const REGISTER_GRACE = Number(process.env.BRIDGE_REGISTER_GRACE || 4000);
-const SERVER_VERSION = '2.2.3';
+const SERVER_VERSION = '2.2.4';
 const startedAt = Date.now();
 
 const EVENT_LIMIT = Number(process.env.BRIDGE_EVENT_LIMIT || 5000);
