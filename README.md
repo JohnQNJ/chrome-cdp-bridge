@@ -101,15 +101,20 @@ npm run build        # 产物输出到 output/，并自动重建 .opencode/skill
 
 ### 2. 启动桥接服务
 
-```bash
-node output/skills/chrome-bridge/scripts/bridge.js ensure
-```
-
-`ensure` 会自动在后台拉起服务、检测浏览器并输出环境。也可以直接启动服务端：
+先启动服务端（前台或后台常驻）：
 
 ```bash
 node output/skills/chrome-bridge/scripts/server.js
 ```
+
+再另开一个进程执行检测：
+
+```bash
+node output/skills/chrome-bridge/scripts/bridge.js ensure
+```
+
+`ensure` **默认只检测、不自动启动**。服务没跑时会打印启动命令并以退出码 `5` 结束，
+这样 Agent 框架能感知到运行中的服务进程。需要 `ensure` 自己后台启动时加 `--autostart`。
 
 日志写到 `%LOCALAPPDATA%\chrome-bridge\server.log`（macOS/Linux 为 `~/.local/state/chrome-bridge/`）。
 
@@ -160,12 +165,15 @@ curl http://127.0.0.1:8765/health
 node .opencode/skills/chrome-bridge/scripts/bridge.js ensure
 ```
 
-`ensure` 会自动：
+`ensure` 的行为：
 
-1. 检查桥接服务，没运行就后台启动 `scripts/server.js`（与 CLI 同目录）；
-2. 检测是否有浏览器连上；
-3. 没有浏览器时打印「安装扩展 / 打开浏览器」的指引，并以退出码 `2` 结束；
-4. 有浏览器时读取每个浏览器的环境（窗口、标签页、当前活动页）并输出。
+1. 检查桥接服务是否在运行；
+2. **服务没运行时默认不自动启动**，打印 `cd <scripts> && node server.js` 并以退出码 `5` 结束；
+3. 服务已运行时，检测是否有浏览器连上；
+4. 没有浏览器时打印「安装扩展 / 打开浏览器」的指引，并以退出码 `2` 结束；
+5. 有浏览器时读取每个浏览器的环境（窗口、标签页、当前活动页）并输出。
+
+需要自动后台启动时加 `--autostart`。
 
 常用子命令：
 
@@ -539,7 +547,7 @@ WebSocket 握手 UA 推断浏览器（例如 `Chrome 158 · win`），`ping` / `
 CLI 的 `ensure` / `env` 会自动退化为用 `tabs` 拼环境。
 
 **Q：Chrome 重启后还要重新加载扩展吗？**
-不用。扩展会保留，运行 `node output/skills/chrome-bridge/scripts/bridge.js ensure` 重新拉起服务即可。
+不用。扩展会保留。先运行 `node output/skills/chrome-bridge/scripts/server.js` 启动服务，再运行 `ensure` 检测。
 
 **Q：端口 8765 被占用怎么办？**
 先结束占用端口的进程。高级用法也可以同时修改 `scripts/server.js` / CLI 的 `BRIDGE_PORT`

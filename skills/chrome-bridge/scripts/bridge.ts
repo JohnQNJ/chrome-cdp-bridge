@@ -49,10 +49,12 @@ interface Health {
 }
 
 interface ServerInfo {
+  running: boolean;
   started: boolean;
-  health: Health;
+  health?: Health;
   dir: string;
   pid?: number;
+  outdated?: boolean;
 }
 
 // ---------------------------------------------------------------------------
@@ -497,13 +499,13 @@ async function startServer(dir: string): Promise<ServerInfo> {
   for (let i = 0; i < 40; i++) {
     await sleep(250);
     const h = await health(800);
-    if (h) return { started: true, health: h, pid: child.pid, dir };
+    if (h) return { running: true, started: true, health: h, pid: child.pid, dir };
   }
 
   throw new Error(`桥接服务启动失败，请查看 ${path.join(logs, 'server.err.log')}`);
 }
 
-async function ensureServer(): Promise<ServerInfo> {
+async function ensureServer(opts: Opts): Promise<ServerInfo> {
   const dir = findBridgeDir();
   if (!dir) {
     throw new Error(
@@ -511,10 +513,16 @@ async function ensureServer(): Promise<ServerInfo> {
     );
   }
 
+  // 默认不自动启动：让调用方（Agent）自己前台启动 node server.js，
+  // 这样 Agent 框架能感知到这个长期运行的进程。
+  const autostart = !!(opts.autostart || opts.background);
   let h = await health();
 
   // 旧版服务只返回 extensionConnected，没有 browsers 数组。
   if (h && !Array.isArray(h.browsers)) {
+    if (!autostart) {
+      return { running: true, started: false, outdated: true, health: h, dir };
+    }
     const pid = findPidOnPort(PORT);
     if (pid) {
       console.error(`[chrome-bridge] 检测到旧版桥接服务 (PID ${pid})，正在重启 ...`);
@@ -523,8 +531,11 @@ async function ensureServer(): Promise<ServerInfo> {
     h = null;
   }
 
-  if (h) return { started: false, health: h, dir };
-  return await startServer(dir);
+  if (h) return { running: true, started: false, health: h, dir };
+  if (autostart) return await startServer(dir);
+
+  // 未运行且未要求自启：交回调用方处理
+  return { running: false, started: false, dir };
 }
 
 // ---------------------------------------------------------------------------
@@ -588,6 +599,24 @@ function formatEnv(entry: any, opts: any = {}): string {
   }
 
   return lines.join('\n');
+}
+
+/**
+ * 服务未运行时的提示：不再后台自启，而是给出一条可直接执行的启动命令，
+ * 让调用方（Agent）在前台/后台进程中启动，框架即可感知该长期进程。
+ */
+function printNotRunning(dir: string): void {
+  console.log(`[chrome-bridge] 桥接服务未运行：${BASE}`);
+  console.log('');
+  console.log('请在单独的终端 / 后台进程中启动它（便于 Agent 框架感知服务进程）：');
+  console.log('');
+  console.log(`  cd "${dir}"`);
+  console.log('  node server.js');
+  console.log('');
+  console.log('启动后再执行一次 ensure 检测：');
+  console.log(`  node "${__filename}" ensure`);
+  console.log('');
+  console.log('若仍希望 ensure 自己后台启动，加 --autostart');
 }
 
 function printNoBrowser(_serverInfo: ServerInfo, _dir: string): void {
@@ -673,8 +702,42 @@ async function waitForReady(h: Health, srv: ServerInfo): Promise<Health> {
 }
 
 async function cmdEnsure(opts: Opts): Promise<void> {
-  const srv = await ensureServer();
-  const h = await waitForReady(srv.health, srv);
+  const srv = await ensureServer(opts);
+
+  // 默认不自启：立即返回，让 Agent 自己前台启动 node server.js
+  if (!srv.running) {
+    if (opts.json) {
+      console.log(
+        JSON.stringify(
+          {
+            ok: false,
+            code: 'SERVER_NOT_RUNNING',
+            bridge: { url: BASE, running: false },
+            start: {
+              cwd: srv.dir,
+              command: 'node server.js',
+              then: `node "${__filename}" ensure`
+            }
+          },
+          null,
+          2
+        )
+      );
+    } else {
+      printNotRunning(srv.dir);
+    }
+    process.exitCode = 5;
+    return;
+  }
+
+  if (srv.outdated) {
+    console.error('[chrome-bridge] 正在运行的是旧版桥接服务，请先停止它再重新启动。');
+    console.error('  可加 --autostart 让 ensure 自动重启为新版。');
+    process.exitCode = 5;
+    return;
+  }
+
+  const h = await waitForReady(srv.health as Health, srv);
   srv.health = h;
   let browsers: HealthBrowser[] = Array.isArray(h.browsers) ? h.browsers : [];
 
@@ -1893,7 +1956,9 @@ function parseArgs(argv: string[]): Opts {
     'mobile',
     'touch',
     'accept',
-    'dismiss'
+    'dismiss',
+    'autostart',
+    'background'
   ]);
 
   for (let i = 0; i < argv.length; i++) {
@@ -1925,7 +1990,7 @@ function parseArgs(argv: string[]): Opts {
 const USAGE = `chrome-bridge CLI
 
 用法：
-  node bridge.js ensure [--browser <sel>] [--json] [--full] [--open]
+  node bridge.js ensure [--browser <sel>] [--json] [--full] [--open] [--autostart]
   node bridge.js status [--json]
   node bridge.js env [--browser <sel>] [--json] [--full]
   node bridge.js tabs [--browser <sel>] [--query <json|@file>] [--json]
