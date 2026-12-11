@@ -356,7 +356,7 @@ node .../bridge.js dialog log --browser Edge --tab 123
       "registered": true
     }
   ],
-  "server": { "version": "2.2.0", "port": 8765, "uptimeMs": 12345 }
+  "server": { "version": "2.2.3", "port": 8765, "uptimeMs": 12345 }
 }
 ```
 

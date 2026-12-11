@@ -835,11 +835,7 @@ async function handleDialog(m: any): Promise<any> {
   if (op === 'accept' || op === 'dismiss' || op === 'handle') {
     const accept = op === 'accept' || (op === 'handle' && m.accept !== false);
     await ensureAttached(tabId);
-    try {
-      await sendCmd(tabId, 'Page.enable');
-    } catch {
-      /* 已 enable 或页面不支持 */
-    }
+    // 注意：弹窗已经打开时不要再 Page.enable，否则可能等弹窗关闭才返回
     await sendCmd(tabId, 'Page.handleJavaScriptDialog', {
       accept,
       promptText: m.promptText != null ? String(m.promptText) : undefined

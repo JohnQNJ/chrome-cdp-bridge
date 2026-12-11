@@ -22,7 +22,7 @@ const HOST = '127.0.0.1';
 const TOKEN = process.env.BRIDGE_TOKEN || '';
 const CMD_TIMEOUT = Number(process.env.BRIDGE_TIMEOUT || 20000);
 const REGISTER_GRACE = Number(process.env.BRIDGE_REGISTER_GRACE || 4000);
-const SERVER_VERSION = '2.2.0';
+const SERVER_VERSION = '2.2.3';
 const startedAt = Date.now();
 
 const EVENT_LIMIT = Number(process.env.BRIDGE_EVENT_LIMIT || 5000);
@@ -354,7 +354,7 @@ function sendToClient(
 
     c.pending.set(id, { resolve, reject, timer, cmd: String(msg.cmd) });
     try {
-      c.ws.send(JSON.stringify({ id, ...msg }));
+      c.ws.send(JSON.stringify({ ...msg, id }));
     } catch (e) {
       clearTimeout(timer);
       c.pending.delete(id);
@@ -563,6 +563,13 @@ function processNetworkEvent(c: Client, ev: any): void {
   const tabId = ev.tabId;
   const m = ev.method;
   if (tabId == null || !p.requestId) return;
+
+  // 只对 requestWillBeSent 建立新记录；loadingFinished 等事件如果没有对应请求
+  // （例如 Network.enable 之前就发出、之后才收到完成事件），直接忽略，
+  // 避免 HAR 里出现空 URL / 空 method 的幽灵条目。
+  if (m !== 'Network.requestWillBeSent' && !c.network.has(netKey(tabId, p.requestId))) {
+    return;
+  }
 
   const rec = ensureNet(c, tabId, p.requestId);
 
@@ -778,7 +785,7 @@ function filterNetwork(c: Client, url: URL): { list: any[]; tabId: number | null
   const since = numParam(url.searchParams.get('since'), null);
   const order = (url.searchParams.get('order') || 'desc').toLowerCase() === 'asc' ? 'asc' : 'desc';
 
-  let list = [...c.network.values()];
+  let list = [...c.network.values()].filter((r) => r.url);
   if (tabId != null) list = list.filter((r) => r.tabId === tabId);
   if (types.length) {
     list = list.filter((r) => {
@@ -1068,7 +1075,7 @@ async function buildHar(
   c: Client,
   opts: { tabId: number | null; since: number | null; includeBodies: boolean }
 ): Promise<any> {
-  let recs = [...c.network.values()];
+  let recs = [...c.network.values()].filter((r) => r.url);
   if (opts.tabId != null) recs = recs.filter((r) => r.tabId === opts.tabId);
   if (opts.since != null) recs = recs.filter((r) => (r.startedAt || 0) >= opts.since!);
   recs.sort((a, b) => (a.startedAt || 0) - (b.startedAt || 0));
@@ -1091,8 +1098,11 @@ async function buildHar(
     return {
       id: `page_${id}`,
       startedDateTime: new Date(first ? first.startedAt || Date.now() : Date.now()).toISOString(),
-      title: '',
-      url: first ? first.url || '' : ''
+      title: first ? first.url || '' : '',
+      pageTimings: {
+        onContentLoad: -1,
+        onLoad: -1
+      }
     };
   });
 
@@ -1825,6 +1835,7 @@ const server = http.createServer((req, res) => {
       delete msg.clientId;
       delete msg.target;
       delete msg.timeout;
+      delete msg.id;
 
       try {
         const result = await sendToClient(target, msg, timeout);

@@ -1840,16 +1840,21 @@ async function cmdDialog(opts: Opts): Promise<void> {
   }
 
   if (sub === 'accept' || sub === 'dismiss') {
-    const r = await cmd({
-      ...base,
-      op: sub,
-      promptText: opts.text != null ? String(opts.text) : undefined
-    });
+    const accept = sub === 'accept';
+    const r = await sendCdp(
+      tabId,
+      'Page.handleJavaScriptDialog',
+      {
+        accept,
+        promptText: opts.text != null ? String(opts.text) : undefined
+      },
+      opts.browser
+    );
     if (opts.json) {
       console.log(JSON.stringify(r, null, 2));
       return;
     }
-    console.log(`已${sub === 'accept' ? '接受' : '取消'}当前弹窗`);
+    console.log(`已${accept ? '接受' : '取消'}当前弹窗`);
     return;
   }
 
