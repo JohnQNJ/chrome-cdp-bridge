@@ -8,19 +8,26 @@
  *   └── skills/chrome-bridge/      Agent skill（SKILL.md + scripts + vendored ws）
  *
  * 用法：
- *   node build.mts            生产构建（压缩、去注释）
+ *   node build.mts            生产构建（压缩、去注释，并打包 zip）
  *   node build.mts --dev      开发构建（不压缩、含 sourcemap）
  *   node build.mts --link     只重建 .opencode/skills 的目录联接
  *   node build.mts --clean    只清空 output/
  *
- * 依赖：esbuild（转译 + 压缩）、Node 内置 fs/path/child_process。
+ * 产物：
+ *   output/extension/                  浏览器扩展
+ *   output/skills/chrome-bridge/       Agent skill
+ *   output/chrome-bridge-extension.zip 扩展压缩包（Releases 用）
+ *   output/chrome-bridge-skills.zip    技能压缩包（Releases 用）
+ *
+ * 依赖：esbuild（转译 + 压缩）、adm-zip（打包）、Node 内置 fs/path/child_process。
  * ---------------------------------------------------------------------------
  */
 
 import { build } from 'esbuild';
+import AdmZip from 'adm-zip';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, execSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
 const ROOT = path.dirname(fileURLToPath(import.meta.url));
@@ -33,6 +40,9 @@ const OUT_EXT = path.join(OUT, 'extension');
 const OUT_SKILL = path.join(OUT, 'skills', 'chrome-bridge');
 const OUT_SCRIPTS = path.join(OUT_SKILL, 'scripts');
 
+const ZIP_EXT = path.join(OUT, 'chrome-bridge-extension.zip');
+const ZIP_SKILL = path.join(OUT, 'chrome-bridge-skills.zip');
+
 const dev = process.argv.includes('--dev');
 const linkOnly = process.argv.includes('--link');
 const cleanOnly = process.argv.includes('--clean');
@@ -41,8 +51,23 @@ const cleanOnly = process.argv.includes('--clean');
 // 文件工具
 // ---------------------------------------------------------------------------
 
+function sleepSync(ms: number): void {
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+}
+
 function rmrf(p: string): void {
-  fs.rmSync(p, { recursive: true, force: true });
+  let last: unknown;
+  // Windows 上进程刚退出时目录句柄可能还未释放，重试几次
+  for (let i = 0; i < 6; i++) {
+    try {
+      fs.rmSync(p, { recursive: true, force: true });
+      return;
+    } catch (e) {
+      last = e;
+      sleepSync(250);
+    }
+  }
+  throw last;
 }
 
 function ensureDir(p: string): void {
@@ -57,6 +82,50 @@ function copyFile(src: string, dest: string): void {
 function copyDir(src: string, dest: string): void {
   fs.mkdirSync(path.dirname(dest), { recursive: true });
   fs.cpSync(src, dest, { recursive: true });
+}
+
+/**
+ * 构建前停掉正在运行的桥接服务。
+ * 服务是用 cwd=output/skills/chrome-bridge/scripts 启动的，Windows 会锁定该目录，
+ * 不先停掉就无法清理 output。
+ */
+function stopBridgeIfRunning(): void {
+  const port = Number(process.env.BRIDGE_PORT || 8765);
+  let pid: number | null = null;
+  try {
+    if (process.platform === 'win32') {
+      const out = execSync('netstat -ano -p tcp', { encoding: 'utf8' });
+      const line = out
+        .split(/\r?\n/)
+        .find((l) => l.includes(`:${port}`) && /LISTENING/i.test(l));
+      if (line) pid = Number(line.trim().split(/\s+/).pop());
+    } else {
+      const out = execSync(`lsof -ti tcp:${port}`, { encoding: 'utf8' }).trim();
+      if (out) pid = Number(out.split(/\s+/)[0]);
+    }
+  } catch {
+    /* 忽略 */
+  }
+
+  if (!pid) return;
+  try {
+    console.log(`[build] 停止占用 ${port} 的桥接服务 (PID ${pid})`);
+    if (process.platform === 'win32') execSync(`taskkill /PID ${pid} /F`, { stdio: 'ignore' });
+    else process.kill(pid, 'SIGKILL');
+  } catch {
+    /* 进程可能刚好退出 */
+  }
+}
+
+/**
+ * 把一个目录打包成 zip，压缩包内保留一个顶层目录名。
+ * 例如 zipFolder(output/extension, x.zip, 'chrome-bridge-extension')
+ * 解压后得到 chrome-bridge-extension/manifest.json ...
+ */
+function zipFolder(srcDir: string, zipPath: string, rootName: string): void {
+  const zip = new AdmZip();
+  zip.addLocalFolder(srcDir, rootName);
+  zip.writeZip(zipPath);
 }
 
 /**
@@ -108,7 +177,8 @@ async function main(): Promise<void> {
     return;
   }
 
-  // 1. 清空并准备输出目录
+  // 1. 停掉占用 output 的服务，再清空并准备输出目录
+  stopBridgeIfRunning();
   rmrf(OUT);
   ensureDir(OUT_EXT);
   ensureDir(OUT_SCRIPTS);
@@ -185,13 +255,20 @@ async function main(): Promise<void> {
   // 6. 重建 .opencode/skills 联接
   linkSkill();
 
-  // 7. 输出摘要
+  // 7. 打包两个压缩包（用于 GitHub Releases）
+  zipFolder(OUT_EXT, ZIP_EXT, 'chrome-bridge-extension');
+  zipFolder(OUT_SKILL, ZIP_SKILL, 'chrome-bridge');
+
+  // 8. 输出摘要
   console.log('[build] 完成：');
   console.log(`  ${path.relative(ROOT, path.join(OUT_EXT, 'background.js'))}`);
   console.log(`  ${path.relative(ROOT, path.join(OUT_EXT, 'popup.js'))}`);
   console.log(`  ${path.relative(ROOT, path.join(OUT_SCRIPTS, 'server.js'))}`);
   console.log(`  ${path.relative(ROOT, path.join(OUT_SCRIPTS, 'bridge.js'))}`);
   console.log(`  ${path.relative(ROOT, path.join(OUT_SCRIPTS, 'node_modules', 'ws'))}/`);
+  for (const z of [ZIP_EXT, ZIP_SKILL]) {
+    console.log(`  ${path.relative(ROOT, z)} (${(fs.statSync(z).size / 1024).toFixed(1)} KB)`);
+  }
   if (dev) console.log('[build] dev 模式：未压缩、含 sourcemap');
 }
 
